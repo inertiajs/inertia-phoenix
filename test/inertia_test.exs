@@ -1009,6 +1009,35 @@ defmodule InertiaTest do
            }
   end
 
+  test "does not wrap carried-over errors in the bag again", %{conn: conn} do
+    conn =
+      conn
+      |> put_req_header("x-inertia", "true")
+      |> put_req_header("x-inertia-error-bag", "groceries")
+      |> put_req_header("x-inertia-version", @current_version)
+      |> get(~p"/redirect_on_error")
+
+    assert redirected_to(conn) == ~p"/"
+
+    # The client resends the error bag header when following the redirect
+    conn =
+      conn
+      |> recycle()
+      |> put_req_header("x-inertia", "true")
+      |> put_req_header("x-inertia-error-bag", "groceries")
+      |> put_req_header("x-inertia-version", @current_version)
+      |> get(~p"/")
+
+    assert %{"props" => %{"errors" => errors}} = json_response(conn, 200)
+
+    assert errors == %{
+             "groceries" => %{
+               "settings.theme" => "can't be blank",
+               "name" => "can't be blank"
+             }
+           }
+  end
+
   test "carries errors over when full-page redirecting", %{conn: conn} do
     conn =
       conn

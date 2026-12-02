@@ -369,12 +369,14 @@ conn
 
 The `match_on` option is also supported by `inertia_prepend/2` and `inertia_deep_merge/2`. The key is included in the `matchPropsOn` metadata in the page response.
 
-You can match on multiple keys by passing a list, and each key may be a dot-path into the merged items:
+The client matches each merged list on a single key. To deduplicate several lists inside a deep-merged prop, pass a list of dot-paths, one per nested list:
 
 ```elixir
 conn
-|> assign_prop(:users, inertia_merge(users, match_on: ["id", "email"]))
+|> assign_prop(:chat, inertia_deep_merge(chat, match_on: ["messages.id", "users.uuid"]))
 ```
+
+This adds `chat.messages.id` and `chat.users.uuid` to `matchPropsOn`, so `chat.messages` items are matched on `id` and `chat.users` items on `uuid`.
 
 ## Prepend props
 

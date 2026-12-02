@@ -3,7 +3,7 @@ defmodule Inertia.Plug do
   The plug module for detecting Inertia.js requests.
   """
 
-  import Inertia.Controller, only: [assign_errors: 2, inertia_prefetch?: 1]
+  import Inertia.Controller, only: [assign_prop: 3, inertia_always: 1, inertia_prefetch?: 1]
   import Plug.Conn
 
   def init(opts) do
@@ -28,8 +28,9 @@ defmodule Inertia.Plug do
   end
 
   defp fetch_inertia_errors(conn) do
+    # Stored errors are already serialized and wrapped in the error bag
     errors = get_session(conn, "inertia_errors") || %{}
-    conn = assign_errors(conn, errors)
+    conn = assign_prop(conn, :errors, inertia_always(errors))
 
     register_before_send(conn, fn %{status: status} = conn ->
       props = conn.private[:inertia_shared] || %{}

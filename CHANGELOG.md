@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Validation errors carried across a redirect are no longer wrapped in the error bag twice. When a form used an error bag (`X-Inertia-Error-Bag`), `assign_errors` stored the errors already wrapped in the bag, and the follow-up request, which sends the same header, wrapped them again, so the page received `errors.bag.bag.field` and the form showed no errors. Errors restored from the session are now used as-is.
+
 ## 3.3.0 - 2026-11-18
 
 ### Added
