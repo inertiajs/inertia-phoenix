@@ -194,6 +194,19 @@ defmodule Inertia.Testing do
   end
 
   @doc """
+  Fetches the live prop metadata for the current request.
+
+  Returns a map of prop paths to their listeners (each a channel and its
+  events) and, when set, their throttle in milliseconds.
+  """
+  @doc since: "3.4.0"
+  @spec inertia_live_props(Plug.Conn.t()) :: map()
+  def inertia_live_props(conn) do
+    page = conn.private[:inertia_page] || %{}
+    page[:live_props] || %{}
+  end
+
+  @doc """
   Fetches the rescued prop paths for the current request.
 
   Returns the list of deferred prop paths whose resolution failed and were
