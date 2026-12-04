@@ -352,6 +352,53 @@ defmodule MyAppWeb.PageController do
     |> render_inertia("Home")
   end
 
+  def live_props(conn, _params) do
+    conn
+    |> assign(:page_title, "Home")
+    |> assign_prop(:tasks, inertia_live(fn -> ["Plan"] end, on: "tasks_changed", channel: "user:1"))
+    |> assign_prop(
+      :counts,
+      inertia_live(%{open: 1},
+        on: ["tasks_changed", "projects_changed"],
+        channel: "user:1",
+        throttle: 500
+      )
+    )
+    |> assign_prop(
+      :stats,
+      inertia_live(inertia_defer(fn -> %{total: 2} end), on: "stats_changed", channel: "stats")
+    )
+    |> assign_prop(
+      :plans,
+      inertia_live(inertia_once(fn -> ["basic"] end), on: "plans_changed", channel: "plans")
+    )
+    |> assign_prop(
+      :extra,
+      inertia_live(inertia_optional(fn -> "more" end), on: "extra_changed", channel: "user:1")
+    )
+    |> assign_prop(:regular, "value")
+    |> render_inertia("Home")
+  end
+
+  def live_props_declared_twice(conn, _params) do
+    tasks =
+      ["Plan"]
+      |> inertia_live(on: "tasks_changed", channel: "user:1")
+      |> inertia_live(on: ["tasks_changed", "tags_changed"], channel: ["user:1", "team:2"])
+
+    conn
+    |> assign(:page_title, "Home")
+    |> assign_prop(:tasks, tasks)
+    |> render_inertia("Home")
+  end
+
+  def live_props_from_function(conn, _params) do
+    conn
+    |> assign(:page_title, "Home")
+    |> assign_prop(:tasks, fn -> inertia_live(["Plan"], on: "tasks_changed", channel: "user:1") end)
+    |> render_inertia("Home")
+  end
+
   def once_props_with_custom_key(conn, _params) do
     conn
     |> assign(:page_title, "Home")

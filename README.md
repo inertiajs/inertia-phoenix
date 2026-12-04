@@ -13,6 +13,7 @@ The official Elixir/Phoenix adapter for [Inertia.js](https://inertiajs.com/).
 - [Prepend props](#prepend-props)
 - [Once props](#once-props)
 - [Scroll props](#scroll-props)
+- [Live props](#live-props)
 - [Shared data](#shared-data)
 - [Validations](#validations)
 - [Flash messages](#flash-messages)
@@ -670,6 +671,112 @@ end
 # used as: inertia_scroll({entries, meta})
 ```
 
+## Live props
+
+Live props are reloaded when the server pushes an event on a [Phoenix Channel](https://hexdocs.pm/phoenix/channels.html), instead of on a timer. Mark a prop with `inertia_live/2`, naming the events (`:on`) and the channel topics (`:channel`) it listens to:
+
+```elixir
+conn
+|> assign_prop(:tasks, inertia_live(fn -> Tasks.list(user) end,
+  on: "tasks_changed",
+  channel: "user:#{user.id}"
+))
+```
+
+The page metadata lists each live prop's listeners under `liveProps`. When an event arrives, the client reloads the props that listen for it in one throttled partial reload, and only while the page is visible. After a dropped connection comes back, it reloads every live prop.
+
+Live props combine with deferred, optional, always, and once props. Pass the other prop to `inertia_live/2` last. Merge and scroll props cannot be live.
+
+```elixir
+conn
+|> assign_prop(:stats, inertia_live(inertia_defer(fn -> Stats.compute(store) end),
+  on: ["order_placed", "order_refunded"],
+  channel: "store:#{store.id}",
+  # At most one reload a second
+  throttle: 1_000
+))
+```
+
+Call `inertia_live/2` again to listen on more channels. Each call's events are heard only on that call's channels.
+
+### Broadcasting
+
+Broadcast on the topic as you would for any channel. The payload is passed to the client as it is:
+
+```elixir
+MyAppWeb.Endpoint.broadcast("user:#{user.id}", "tasks_changed", %{})
+```
+
+`Inertia.Live` adds two things to a payload, under its `"__inertia"` key:
+
+- **Props by value.** `Inertia.Live.broadcast_props/1` sends new values along, and the client applies them instead of reloading those props.
+- **The connection that made the change.** The client sends its socket id in the `X-Socket-Id` header on every Inertia request. Pass it to `Inertia.Live.to_others/2`, and that client ignores the event: it already shows the change.
+
+```elixir
+payload =
+  %{"id" => order.id}
+  |> Map.merge(Inertia.Live.broadcast_props(%{status: order.status}))
+  |> Inertia.Live.to_others(Inertia.Live.socket_id(conn))
+
+MyAppWeb.Endpoint.broadcast("store:#{store.id}", "order_updated", payload)
+```
+
+### The client transport
+
+The client subscribes through the transport in `createInertiaApp`'s `live` option. This one uses the `phoenix` package: it joins a channel for each topic a live prop listens to, leaves it when no prop does, and authorizes each join through your channel's `join/3`.
+
+```js
+import { createInertiaApp } from "@inertiajs/react"
+import { Socket } from "phoenix"
+
+function phoenixLive(socket) {
+  // Sent as X-Socket-Id, so the server can tell a client its own changes.
+  const id = crypto.randomUUID()
+  const channels = new Map()
+
+  return {
+    socketId: () => id,
+    subscribe({ name, params }, event, handler) {
+      let entry = channels.get(name)
+      if (!entry) {
+        const channel = socket.channel(name, params ?? {})
+        channel.join()
+        entry = { channel, count: 0 }
+        channels.set(name, entry)
+      }
+      entry.count++
+      const ref = entry.channel.on(event, handler)
+
+      return () => {
+        entry.channel.off(event, ref)
+        if (--entry.count === 0) {
+          entry.channel.leave()
+          channels.delete(name)
+        }
+      }
+    },
+    onStatusChange(callback) {
+      const refs = [
+        socket.onOpen(() => callback(true)),
+        socket.onClose(() => callback(false)),
+        socket.onError(() => callback(false)),
+      ]
+      return () => socket.off(refs)
+    },
+  }
+}
+
+const socket = new Socket("/socket", { params: { token: window.userToken } })
+socket.connect()
+
+createInertiaApp({
+  // ...
+  live: { transport: phoenixLive(socket), throttle: 250 },
+})
+```
+
+The same `live` option exists in the Vue and Svelte adapters.
+
 ## Shared data
 
 To share data on every request, you can use the `assign_shared_prop/3` function inside of a shared plug in your response pipeline. This marks the prop as "shared", which tells the Inertia.js client which props are set globally so it can carry them forward optimistically during instant visits.
@@ -870,6 +977,7 @@ The `Inertia.Testing` module includes helpers for testing your Inertia controlle
 | `inertia_merge_props/1`    | Returns merge prop paths                          |
 | `inertia_scroll_props/1`   | Returns scroll pagination metadata                |
 | `inertia_once_props/1`     | Returns once prop metadata                        |
+| `inertia_live_props/1`     | Returns live prop metadata                        |
 
 ```elixir
 use MyAppWeb.ConnCase

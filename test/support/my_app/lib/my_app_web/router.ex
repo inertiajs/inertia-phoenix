@@ -59,6 +59,9 @@ defmodule MyAppWeb.Router do
     get "/once_props_fresh", PageController, :once_props_fresh
     get "/once_props_with_expiration", PageController, :once_props_with_expiration
     get "/once_props_with_custom_key", PageController, :once_props_with_custom_key
+    get "/live_props", PageController, :live_props
+    get "/live_props_declared_twice", PageController, :live_props_declared_twice
+    get "/live_props_from_function", PageController, :live_props_from_function
     get "/once_props_camelized", PageController, :once_props_camelized
     get "/once_props_with_deferred", PageController, :once_props_with_deferred
     get "/scroll_props", PageController, :scroll_props
