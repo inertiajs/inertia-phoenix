@@ -69,7 +69,9 @@ defmodule Inertia.DevTools do
     * `:ttl` - how long entries are kept, in seconds. Defaults to `3600`.
     * `:redact_keys` - additional param and prop keys whose values are
       redacted. Passwords, tokens, and secrets are redacted by default, as are
-      the keys in Phoenix's `:filter_parameters` config.
+      the keys in Phoenix's `:filter_parameters` config. With `{:keep, keys}`,
+      only matching keys and their descendants are visible. DevTools still
+      redacts sensitive keys within those values.
     * `:redact_headers` - additional headers whose values are redacted.
       Cookies, authorization, and CSRF headers are redacted by default.
     * `:component_path` - a path template (or list of templates) used to link

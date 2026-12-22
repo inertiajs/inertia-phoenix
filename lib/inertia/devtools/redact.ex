@@ -33,11 +33,7 @@ defmodule Inertia.DevTools.Redact do
   """
   @spec prop(String.t(), term()) :: term()
   def prop(path, value) do
-    keys = keys()
-
-    if path |> String.split(".") |> Enum.any?(&sensitive_key?(&1, keys)),
-      do: @redacted,
-      else: redact(value, keys)
+    redact_path(String.split(path, "."), value, keys())
   end
 
   @doc """
@@ -80,24 +76,38 @@ defmodule Inertia.DevTools.Redact do
   # pair keeps its original encoding.
   defp redact_pair(pair, keys) do
     [key | _] = String.split(pair, "=", parts: 2)
+    decoded = URI.decode_www_form(key)
+    path = String.split(decoded, ["[", "]"], trim: true)
 
-    if sensitive_query_key?(URI.decode_www_form(key), keys),
-      do: key <> "=" <> @redacted,
-      else: pair
+    if sensitive_key?(decoded, keys) or Enum.any?(path, &sensitive_key?(&1, keys)) or
+         (keys.keep != nil and not Enum.any?(path, &(&1 in keys.keep))),
+       do: key <> "=" <> @redacted,
+       else: pair
   rescue
-    ArgumentError -> pair
+    ArgumentError -> @redacted
   end
 
   defp redact(map, keys) when is_map(map) and not is_struct(map) do
-    Map.new(map, fn {key, value} ->
-      if sensitive_key?(key, keys), do: {key, @redacted}, else: {key, redact(value, keys)}
-    end)
+    Map.new(map, fn {key, value} -> {key, redact_path([key], value, keys)} end)
   end
 
   defp redact(list, keys) when is_list(list), do: Enum.map(list, &redact(&1, keys))
-  defp redact(value, _keys), do: value
+  defp redact(value, %{keep: nil}), do: value
+  defp redact(_value, _keys), do: @redacted
 
-  defp sensitive_key?(key, {exact, contained}) when is_binary(key) do
+  # Phoenix keeps the entire subtree of an exact match. DevTools still
+  # filters sensitive keys inside that subtree.
+  defp redact_path([], value, keys), do: redact(value, keys)
+
+  defp redact_path([key | rest], value, keys) do
+    cond do
+      sensitive_key?(key, keys) -> @redacted
+      keys.keep != nil and key in keys.keep -> redact_path(rest, value, %{keys | keep: nil})
+      true -> redact_path(rest, value, keys)
+    end
+  end
+
+  defp sensitive_key?(key, %{exact: exact, contained: contained}) when is_binary(key) do
     key = normalize(key)
     MapSet.member?(exact, key) or Enum.any?(contained, &String.contains?(key, &1))
   end
@@ -105,19 +115,20 @@ defmodule Inertia.DevTools.Redact do
   defp sensitive_key?(key, keys) when is_atom(key), do: sensitive_key?(Atom.to_string(key), keys)
   defp sensitive_key?(_key, _keys), do: false
 
-  # Matches `secret` as well as nested query keys like `filter[secret]`.
-  defp sensitive_query_key?(key, keys) do
-    innermost = key |> String.split(["[", "]"], trim: true) |> List.last()
-    sensitive_key?(key, keys) or sensitive_key?(innermost || key, keys)
-  end
-
   # Phoenix filters any param whose key contains one of its
   # `:filter_parameters` (so `password` also filters `new_password`), so those
   # match the same way. The rest match whole keys.
   defp keys do
     exact = MapSet.new(@default_keys ++ config(:redact_keys), &normalize/1)
-    contained = phoenix_filter_parameters() |> Enum.map(&normalize/1) |> Enum.reject(&(&1 == ""))
-    {exact, contained}
+
+    case Application.get_env(:phoenix, :filter_parameters, ["password"]) do
+      {:keep, params} ->
+        %{exact: exact, contained: [], keep: params}
+
+      params ->
+        contained = params |> Enum.map(&normalize/1) |> Enum.reject(&(&1 == ""))
+        %{exact: exact, contained: contained, keep: nil}
+    end
   end
 
   defp header_names do
@@ -125,16 +136,6 @@ defmodule Inertia.DevTools.Redact do
       @default_headers ++ config(:redact_headers),
       &(&1 |> to_string() |> String.downcase())
     )
-  end
-
-  # The parameters Phoenix filters from its logs (`["password"]` unless
-  # configured), except when given in the `{:keep, params}` form, which lists
-  # what to keep instead.
-  defp phoenix_filter_parameters do
-    case Application.get_env(:phoenix, :filter_parameters, ["password"]) do
-      params when is_list(params) -> params
-      _ -> []
-    end
   end
 
   defp config(key) do

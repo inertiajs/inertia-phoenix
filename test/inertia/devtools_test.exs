@@ -117,6 +117,12 @@ defmodule Inertia.DevToolsTest do
     test "derives the request type of each kind of visit", %{conn: conn} do
       partial = [{"x-inertia-partial-component", "Home"}, {"x-inertia-partial-data", "a"}]
 
+      assert request_type(conn, ~p"/deferred_props", [{"precognition", "true"} | partial]) ==
+               "precognition"
+
+      entry = conn |> put_req_header("precognition", "true") |> get(~p"/") |> fetch_entry()
+      assert entry["__meta"]["requestType"] == "precognition"
+
       assert request_type(conn, ~p"/deferred_props", [
                {"x-inertia-devtools-deferred", "1"} | partial
              ]) == "deferred"
@@ -439,6 +445,55 @@ defmodule Inertia.DevToolsTest do
                "newPassword" => "[REDACTED]",
                "auth" => %{"user" => "Alice", "token" => "[REDACTED]"}
              } = entry["http"]["responseBody"]["value"]["props"]
+    end
+
+    test "does not record the unredacted link in Phoenix redirect HTML" do
+      conn =
+        Plug.Test.conn(:get, "/")
+        |> Inertia.DevTools.Recorder.start()
+        |> Phoenix.Controller.redirect(to: "/reset?page=2&token=private-value")
+
+      assert conn.resp_body =~ "private-value"
+      entry = fetch_entry(conn)
+      assert entry["__meta"]["redirectLocation"] == "/reset?page=2&token=[REDACTED]"
+      refute Jason.encode!(entry) =~ "private-value"
+    end
+
+    test "filters sensitive segments anywhere in nested query keys", %{conn: conn} do
+      entry =
+        conn
+        |> get("/?token%5Bvalue%5D=private-a&user[secret][id]=private-b&user[name]=A+B")
+        |> fetch_entry()
+
+      assert entry["__meta"]["url"] ==
+               "http://www.example.com/?token%5Bvalue%5D=[REDACTED]&user[secret][id]=[REDACTED]&user[name]=A+B"
+
+      refute Jason.encode!(entry) =~ "private-"
+    end
+
+    test "honors Phoenix keep lists without overriding sensitive keys", %{conn: conn} do
+      original = Application.fetch_env!(:phoenix, :filter_parameters)
+      on_exit(fn -> Application.put_env(:phoenix, :filter_parameters, original) end)
+      Application.put_env(:phoenix, :filter_parameters, {:keep, ["id", "auth", "token"]})
+
+      entry =
+        conn
+        |> inertia_conn()
+        |> get("/devtools_secrets?user[id]=42&user[name]=private-name&token=private-token")
+        |> fetch_entry()
+
+      assert entry["__meta"]["url"] =~ "user[id]=42&user[name]=[REDACTED]&token=[REDACTED]"
+
+      assert entry["http"]["requestBody"]["value"]["user"] == %{
+               "id" => "42",
+               "name" => "[REDACTED]"
+             }
+
+      assert entry["propValues"]["auth"] == %{"user" => "Alice", "token" => "[REDACTED]"}
+      assert entry["propValues"]["auth.token"] == "[REDACTED]"
+      assert entry["propValues"]["newPassword"] == "[REDACTED]"
+      assert entry["http"]["responseBody"]["value"]["props"]["newPassword"] == "[REDACTED]"
+      refute Jason.encode!(entry) =~ "private-"
     end
 
     test "redacts query strings in the page object and URL headers", %{conn: conn} do

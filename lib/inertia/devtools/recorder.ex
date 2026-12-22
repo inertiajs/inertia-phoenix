@@ -182,6 +182,7 @@ defmodule Inertia.DevTools.Recorder do
   # flags them with DevTools headers.
   defp request_type(conn, render) do
     cond do
+      get_req_header(conn, "precognition") != [] -> "precognition"
       not inertia_request?(conn) -> if render, do: "initial", else: "http"
       header(conn, "x-inertia-devtools-deferred") -> "deferred"
       header(conn, "x-inertia-devtools-poll") -> "poll"
@@ -252,6 +253,10 @@ defmodule Inertia.DevTools.Recorder do
     content_type = conn |> resp_header("content-type") |> to_string() |> String.downcase()
 
     cond do
+      # Phoenix embeds the original destination in the redirect's HTML link.
+      redirect_location(conn) ->
+        omitted("non-inertia-response")
+
       not textual?(content_type) ->
         omitted("non-textual")
 

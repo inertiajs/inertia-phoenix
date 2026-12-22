@@ -51,9 +51,8 @@ defmodule Inertia.DevTools.Store do
   @spec list() :: [map()]
   def list do
     @table
-    |> :ets.tab2list()
-    |> Enum.sort_by(&elem(&1, 0), :desc)
-    |> Enum.map(&elem(&1, 3))
+    |> :ets.select([{{:_, :_, :_, :"$1", :_}, [], [:"$1"]}])
+    |> Enum.sort_by(& &1["id"], :desc)
   end
 
   @impl true
