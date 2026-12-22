@@ -1155,30 +1155,17 @@ defmodule Inertia.Controller do
   defp collect_once_meta_if_skipped(_, _, _, meta), do: meta
 
   defp resolve_prop(key, value, path, transformed_key, props_acc, meta, ctx, parent_was_resolved) do
-    # Step 0: Unwrap %Live{} structs. Their listeners are reported even when
-    # the value is not sent (deferred, optional, or once props).
+    # Report listeners even when a deferred, optional, or once prop is omitted.
     {value, meta} = unwrap_live(value, path, ctx, meta, parent_was_resolved)
 
-    # Step 1: Unwrap %Once{} structs
-    {value, meta, skip_once} = unwrap_once(value, path, ctx, meta)
-
-    if skip_once do
-      {props_acc, meta}
-    else
-      # Step 2: Unwrap %Scroll{} structs (eagerly evaluate)
-      {value, meta} = unwrap_scroll(value, path, transformed_key, ctx, meta)
-
-      # Step 3: Resolve functions
-      {value, was_resolved} = resolve_value(value)
-
-      # Step 4: Two-level unwrapping — if a function returned a prop type, detect and process
-      {value, meta, was_resolved} =
-        unwrap_second_level(value, path, transformed_key, ctx, meta, was_resolved)
-
-      # Step 5: Collect metadata based on prop type tags
+    # A cached once prop can be declared directly or returned by a function.
+    with {:ok, value, meta} <- unwrap_once(value, path, ctx, meta),
+         {value, meta} = unwrap_scroll(value, path, transformed_key, ctx, meta),
+         {value, was_resolved} = resolve_value(value),
+         {value, meta, was_resolved} <-
+           unwrap_second_level(value, path, transformed_key, ctx, meta, was_resolved) do
       {value, meta} = collect_metadata(value, path, ctx, meta)
 
-      # Step 6: Initial-response exclusion for optional props
       if ctx.is_partial or not optional?(value) do
         finalize_and_put(
           key,
@@ -1193,6 +1180,8 @@ defmodule Inertia.Controller do
       else
         {props_acc, meta}
       end
+    else
+      {:skip, meta} -> {props_acc, meta}
     end
   end
 
@@ -1313,13 +1302,13 @@ defmodule Inertia.Controller do
         not (ctx.is_partial and matches_only?(path, ctx.only))
 
     if skip do
-      {nil, meta, true}
+      {:skip, meta}
     else
-      {once.fun, meta, false}
+      {:ok, once.fun, meta}
     end
   end
 
-  defp unwrap_once(value, _path, _ctx, meta), do: {value, meta, false}
+  defp unwrap_once(value, _path, _ctx, meta), do: {:ok, value, meta}
 
   defp build_once_meta(once, path) do
     %{"prop" => path, "expiresAt" => once.expires_at}
@@ -1533,11 +1522,7 @@ defmodule Inertia.Controller do
   end
 
   defp unwrap_second_level(%Once{} = once, path, _tk, ctx, meta, _was_resolved) do
-    {value, meta, skip} = unwrap_once(once, path, ctx, meta)
-
-    if skip do
-      {nil, meta, false}
-    else
+    with {:ok, value, meta} <- unwrap_once(once, path, ctx, meta) do
       {val, was_resolved} = resolve_value(value)
       # Check for further nested tags after once unwrap
       case val do

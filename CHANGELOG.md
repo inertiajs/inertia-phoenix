@@ -8,6 +8,10 @@
 - Add `Inertia.Live.broadcast_props/1` to send values instead of reloading props, and `to_others/2` and `socket_id/1` to skip the client that made the change.
 - Add `Inertia.Testing.inertia_live_props/1` to inspect the page's `liveProps` listeners.
 
+### Fixed
+
+- When a function returns a once prop the client already has, the server now omits the value instead of sending `null` and overwriting the cached value.
+
 ## 3.3.1 - 2026-12-04
 
 ### Fixed

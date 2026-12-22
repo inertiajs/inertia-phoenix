@@ -1913,6 +1913,28 @@ defmodule InertiaTest do
 
   # Once Props Tests
 
+  test "functions returning cached once props omit the value but keep metadata", %{conn: conn} do
+    import Inertia.Controller
+
+    cached = fn -> inertia_once(fn -> flunk("cached prop was evaluated") end) end
+
+    body =
+      conn
+      |> put_req_header("x-inertia-except-once-props", "plans,tasks")
+      |> inertia_request()
+      |> assign_prop(:plans, cached)
+      |> assign_prop(:tasks, fn -> inertia_live(cached.(), on: "changed", channel: "user:1") end)
+      |> assign_prop(:empty, fn -> inertia_once(fn -> nil end) end)
+      |> render_inertia("Home")
+      |> json_response(200)
+
+    refute Map.has_key?(body["props"], "plans")
+    refute Map.has_key?(body["props"], "tasks")
+    assert %{"empty" => nil} = body["props"]
+    assert %{"plans" => %{"prop" => "plans"}, "tasks" => %{"prop" => "tasks"}} = body["onceProps"]
+    assert Map.has_key?(body["liveProps"], "tasks")
+  end
+
   test "includes once props on initial page load", %{conn: conn} do
     conn =
       conn
