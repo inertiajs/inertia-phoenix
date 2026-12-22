@@ -71,6 +71,17 @@ defmodule Inertia.Controller do
     defstruct [:fun, :transform, :page_name, :meta, wrapper: "data", scroll_metadata: nil]
   end
 
+  defmodule Live do
+    @moduledoc false
+    @type listener :: %{String.t() => map() | [String.t()]}
+    @type t :: %__MODULE__{
+            value: any(),
+            listeners: [listener()],
+            throttle: non_neg_integer() | nil
+          }
+    defstruct [:value, :throttle, listeners: []]
+  end
+
   defmodule PropsMeta do
     @moduledoc false
     defstruct merge_props: [],
@@ -80,6 +91,7 @@ defmodule Inertia.Controller do
               deferred_props: %{},
               once_props: %{},
               scroll_props: %{},
+              live_props: %{},
               rescued_props: []
   end
 
@@ -98,6 +110,7 @@ defmodule Inertia.Controller do
   @opaque defer() :: {:defer, {fun(), String.t()}} | {:defer, {fun(), String.t(), atom()}}
   @opaque once() :: Once.t()
   @opaque scroll() :: Scroll.t()
+  @opaque live() :: Live.t()
   @opaque shared() :: {:shared, any()}
   @opaque preserved_prop_key :: {:preserve, raw_prop_key()}
 
@@ -380,6 +393,120 @@ defmodule Inertia.Controller do
 
   defp parse_expiration(seconds) when is_integer(seconds) do
     DateTime.utc_now() |> DateTime.add(seconds, :second) |> DateTime.to_unix(:millisecond)
+  end
+
+  @doc """
+  Marks a prop as live: the client reloads it whenever one of the given events
+  is pushed on one of the given channels, instead of polling.
+
+  The page metadata lists each live prop's channels and events under
+  `liveProps`. The client subscribes to them through the transport passed to
+  `createInertiaApp`'s `live` option, and on an event reloads the props that
+  listen for it in one throttled partial reload. See the "Live props" section
+  of the README for a Phoenix Channels transport.
+
+  ## Options
+
+  - `:on` (required) - the event name, or a list of names, as pushed on the
+    channel (the `event` of `Phoenix.Channel.push/3` or
+    `Phoenix.Endpoint.broadcast/3`).
+  - `:channel` (required) - the channel topic, or a list of topics, to listen
+    on. Phoenix authorizes a topic in the channel's `join/3`, so every topic is
+    sent with the type `"public"`.
+  - `:throttle` - the least time, in milliseconds, between two reloads of this
+    prop. Defaults to the client's `throttle` option.
+
+  Calling `inertia_live/2` again on a live prop adds more listeners: each
+  call's events are heard only on that call's channels.
+
+  ## Examples
+
+      # Reloaded whenever the user's tasks change.
+      assign_prop(conn, :tasks, inertia_live(fn -> Tasks.list(user) end,
+        on: "tasks_changed",
+        channel: "user:\#{user.id}"
+      ))
+
+      # Live props combine with deferred, optional, always, and once props.
+      assign_prop(conn, :stats, inertia_live(inertia_defer(fn -> Stats.compute() end),
+        on: ["order_placed", "order_refunded"],
+        channel: "store:\#{store.id}",
+        throttle: 1_000
+      ))
+
+  Merge and scroll props cannot be live: a reload would append the whole
+  value to itself again. Wrap the other prop types, and pass the result to
+  `inertia_live/2` last.
+  """
+  @doc since: "3.4.0"
+  @spec inertia_live(value :: any(), opts :: keyword()) :: live()
+  def inertia_live(value, opts)
+
+  def inertia_live({tag, _}, _opts) when tag in [:merge, :prepend, :deep_merge] do
+    raise ArgumentError, "live props cannot be merge props"
+  end
+
+  def inertia_live({tag, _, _}, _opts) when tag in [:merge, :prepend, :deep_merge] do
+    raise ArgumentError, "live props cannot be merge props"
+  end
+
+  def inertia_live(%Scroll{}, _opts) do
+    raise ArgumentError, "live props cannot be scroll props"
+  end
+
+  def inertia_live(%Live{} = live, opts) do
+    events = live_names!(opts, :on)
+    channels = live_names!(opts, :channel)
+
+    listeners =
+      Enum.reduce(channels, live.listeners, fn channel, listeners ->
+        add_live_listener(listeners, channel, events)
+      end)
+
+    %{live | listeners: listeners, throttle: live_throttle!(opts) || live.throttle}
+  end
+
+  def inertia_live(value, opts), do: inertia_live(%Live{value: value}, opts)
+
+  defp live_names!(opts, key) do
+    names = opts |> Keyword.get(key) |> List.wrap()
+
+    if names == [] or not Enum.all?(names, &(is_binary(&1) and &1 != "")) do
+      raise ArgumentError,
+            "inertia_live/2 needs the #{inspect(key)} option: a name, or a list of names"
+    end
+
+    names
+  end
+
+  defp live_throttle!(opts) do
+    case Keyword.get(opts, :throttle) do
+      nil ->
+        nil
+
+      ms when is_integer(ms) and ms >= 0 ->
+        ms
+
+      other ->
+        raise ArgumentError,
+              "the :throttle option takes milliseconds, a non-negative integer, got: #{inspect(other)}"
+    end
+  end
+
+  # One listener per channel, holding each of its events once, in the order
+  # they were declared.
+  defp add_live_listener(listeners, topic, events) do
+    channel = %{"name" => topic, "type" => "public"}
+
+    case Enum.find_index(listeners, &(&1["channel"] == channel)) do
+      nil ->
+        listeners ++ [%{"channel" => channel, "events" => Enum.uniq(events)}]
+
+      index ->
+        List.update_at(listeners, index, fn listener ->
+          %{listener | "events" => Enum.uniq(listener["events"] ++ events)}
+        end)
+    end
   end
 
   @doc """
@@ -784,6 +911,7 @@ defmodule Inertia.Controller do
       deferred_props: meta.deferred_props,
       once_props: meta.once_props,
       scroll_props: meta.scroll_props,
+      live_props: meta.live_props,
       rescued_props: meta.rescued_props,
       shared_props: shared_prop_keys,
       is_partial: is_partial,
@@ -939,6 +1067,9 @@ defmodule Inertia.Controller do
     end)
   end
 
+  defp should_include_in_partial?(%Live{value: value}, path, parent_was_resolved, ctx),
+    do: should_include_in_partial?(value, path, parent_was_resolved, ctx)
+
   defp should_include_in_partial?(value, path, parent_was_resolved, ctx) do
     # Always-props bypass all filtering
     case value do
@@ -991,6 +1122,9 @@ defmodule Inertia.Controller do
 
   # Collects once metadata for props that were filtered out by partial filtering,
   # from what can be read without resolving anything
+  defp collect_once_meta_if_skipped(%Live{value: value}, path, ctx, meta),
+    do: collect_once_meta_if_skipped(value, path, ctx, meta)
+
   defp collect_once_meta_if_skipped(%Once{} = once, path, _ctx, meta) do
     once_key = once.key || path
     %{meta | once_props: Map.put(meta.once_props, once_key, build_once_meta(once, path))}
@@ -1014,6 +1148,10 @@ defmodule Inertia.Controller do
   defp collect_once_meta_if_skipped(_, _, _, meta), do: meta
 
   defp resolve_prop(key, value, path, transformed_key, props_acc, meta, ctx, parent_was_resolved) do
+    # Step 0: Unwrap %Live{} structs. Their listeners are reported even when
+    # the value is not sent (deferred, optional, or once props).
+    {value, meta} = unwrap_live(value, path, ctx, meta, parent_was_resolved)
+
     # Step 1: Unwrap %Once{} structs
     {value, meta, skip_once} = unwrap_once(value, path, ctx, meta)
 
@@ -1132,6 +1270,29 @@ defmodule Inertia.Controller do
     else
       {value, meta}
     end
+  end
+
+  defp unwrap_live(%Live{} = live, path, ctx, meta, parent_was_resolved) do
+    meta =
+      if live_meta_wanted?(live.value, path, ctx, parent_was_resolved) do
+        entry = %{"listeners" => live.listeners}
+        entry = if live.throttle, do: Map.put(entry, "throttle", live.throttle), else: entry
+        %{meta | live_props: Map.put(meta.live_props, path, entry)}
+      else
+        meta
+      end
+
+    {live.value, meta}
+  end
+
+  defp unwrap_live(value, _path, _ctx, meta, _parent_was_resolved), do: {value, meta}
+
+  # A partial reload reports the listeners of the props it was asked for, and
+  # of those resolved whatever it asks (always props, children of a resolved
+  # prop). The client keeps the rest from the responses that sent them.
+  defp live_meta_wanted?(value, path, ctx, parent_was_resolved) do
+    not ctx.is_partial or parent_was_resolved or match?({:keep, _}, value) or
+      ctx.only == [] or matches_only?(path, ctx.only)
   end
 
   defp unwrap_once(%Once{} = once, path, ctx, meta) do
@@ -1306,6 +1467,13 @@ defmodule Inertia.Controller do
     {wrapped, meta} = collect_metadata(tagged, path, ctx, meta)
     # wrapped is now {:optional, fun} — keep it wrapped for initial-response exclusion
     {wrapped, meta, false}
+  end
+
+  # A function that returns a live prop: report its listeners, then unwrap
+  # what it wraps.
+  defp unwrap_second_level(%Live{} = live, path, tk, ctx, meta, was_resolved) do
+    {value, meta} = unwrap_live(live, path, ctx, meta, false)
+    unwrap_second_level(value, path, tk, ctx, meta, was_resolved)
   end
 
   defp unwrap_second_level({:optional, _} = value, _path, _tk, _ctx, meta, _was_resolved) do
@@ -1721,6 +1889,7 @@ defmodule Inertia.Controller do
     |> maybe_put_deferred_props(conn)
     |> maybe_put_once_props(conn)
     |> maybe_put_scroll_props(conn)
+    |> maybe_put_live_props(conn)
     |> maybe_put_rescued_props(conn)
     |> maybe_put_shared_props(conn)
     |> maybe_put_preserve_fragment(conn)
@@ -1843,6 +2012,16 @@ defmodule Inertia.Controller do
       assigns
     else
       Map.put(assigns, :scrollProps, scroll_props)
+    end
+  end
+
+  defp maybe_put_live_props(assigns, conn) do
+    live_props = conn.private.inertia_page.live_props
+
+    if Enum.empty?(live_props) do
+      assigns
+    else
+      Map.put(assigns, :liveProps, live_props)
     end
   end
 
