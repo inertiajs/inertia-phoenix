@@ -27,7 +27,15 @@ defmodule Inertia.Live do
   listens for the event with any of these props applies the value instead of
   reloading it. Props it does not listen for are ignored.
 
-  Zero-arity functions, at any depth, are called.
+  Keys are literal. Use the exact path from `liveProps` or the client will
+  reload that prop instead. With `camelize_props`, supply camelized paths and
+  nested keys yourself. The client takes a matching value as-is.
+
+  Pass JSON-ready values or zero-arity functions, not controller prop wrappers.
+  Functions in maps and lists are called recursively.
+
+      iex> Inertia.Live.broadcast_props(%{"order.lineItems" => [%{unitPrice: 125}]})
+      %{"__inertia" => %{"props" => %{"order.lineItems" => [%{unitPrice: 125}]}}}
 
       iex> Inertia.Live.broadcast_props(%{status: "paid", total: fn -> 125 end})
       %{"__inertia" => %{"props" => %{status: "paid", total: 125}}}

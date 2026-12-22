@@ -440,20 +440,6 @@ defmodule Inertia.Controller do
   """
   @doc since: "3.4.0"
   @spec inertia_live(value :: any(), opts :: keyword()) :: live()
-  def inertia_live(value, opts)
-
-  def inertia_live({tag, _}, _opts) when tag in [:merge, :prepend, :deep_merge] do
-    raise ArgumentError, "live props cannot be merge props"
-  end
-
-  def inertia_live({tag, _, _}, _opts) when tag in [:merge, :prepend, :deep_merge] do
-    raise ArgumentError, "live props cannot be merge props"
-  end
-
-  def inertia_live(%Scroll{}, _opts) do
-    raise ArgumentError, "live props cannot be scroll props"
-  end
-
   def inertia_live(%Live{} = live, opts) do
     events = live_names!(opts, :on)
     channels = live_names!(opts, :channel)
@@ -466,7 +452,28 @@ defmodule Inertia.Controller do
     %{live | listeners: listeners, throttle: live_throttle!(opts) || live.throttle}
   end
 
-  def inertia_live(value, opts), do: inertia_live(%Live{value: value}, opts)
+  def inertia_live(value, opts), do: inertia_live(%Live{value: live_value!(value)}, opts)
+
+  # Check lazy values only when the resolver actually requests them.
+  defp live_value!(fun) when is_function(fun, 0), do: fn -> live_value!(fun.()) end
+  defp live_value!(%Once{} = once), do: %{once | fun: live_value!(once.fun)}
+  defp live_value!({:keep, value}), do: {:keep, live_value!(value)}
+  defp live_value!({:optional, fun}), do: {:optional, live_value!(fun)}
+  defp live_value!({:defer, {fun, group}}), do: {:defer, {live_value!(fun), group}}
+
+  defp live_value!({:defer, {fun, group, mode}}),
+    do: {:defer, {live_value!(fun), group, mode}}
+
+  defp live_value!({tag, _}) when tag in [:merge, :prepend, :deep_merge] do
+    raise ArgumentError, "live props cannot be merge props"
+  end
+
+  defp live_value!({tag, _, _}) when tag in [:merge, :prepend, :deep_merge] do
+    raise ArgumentError, "live props cannot be merge props"
+  end
+
+  defp live_value!(%Scroll{}), do: raise(ArgumentError, "live props cannot be scroll props")
+  defp live_value!(value), do: value
 
   defp live_names!(opts, key) do
     names = opts |> Keyword.get(key) |> List.wrap()
@@ -1672,6 +1679,10 @@ defmodule Inertia.Controller do
   defp unwrap_tags({:deep_merge, v, _}), do: v
   defp unwrap_tags({:shared, v}), do: v
   defp unwrap_tags(v), do: v
+
+  defp resolve_final_value(%Live{}, _opts) do
+    raise ArgumentError, "apply inertia_live/2 last, outside the other prop wrapper"
+  end
 
   defp resolve_final_value(value, opts) do
     cond do

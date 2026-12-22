@@ -4,7 +4,9 @@
 
 ### Added
 
-- Add live props: `Inertia.Controller.inertia_live/2` marks a prop to be reloaded when an event is pushed on a Phoenix Channel, and the page metadata lists its channels and events under `liveProps`, as Inertia 3's client expects. They combine with deferred, optional, always, and once props. `Inertia.Live` builds the broadcast payload: props delivered by value (`broadcast_props/1`), and the connection to skip (`to_others/2`, with `socket_id/1` reading `X-Socket-Id`). `Inertia.Testing.inertia_live_props/1` returns the metadata. The README has a client transport for Phoenix Channels.
+- Add `Inertia.Controller.inertia_live/2` to refresh props on Phoenix Channel events with Inertia 3.11 or later. Live props work with deferred, optional, always, and once props. See the README for a Phoenix Channels transport.
+- Add `Inertia.Live.broadcast_props/1` to send values instead of reloading props, and `to_others/2` and `socket_id/1` to skip the client that made the change.
+- Add `Inertia.Testing.inertia_live_props/1` to inspect the page's `liveProps` listeners.
 
 ## 3.3.1 - 2026-12-04
 

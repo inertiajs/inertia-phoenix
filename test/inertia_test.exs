@@ -1709,6 +1709,64 @@ defmodule InertiaTest do
     assert Map.keys(body["liveProps"]) |> Enum.sort() == ["extra", "stats"]
   end
 
+  test "an always-live prop survives an unrelated partial reload", %{conn: conn} do
+    import Inertia.Controller
+
+    body =
+      conn
+      |> put_req_header("x-inertia-partial-component", "Home")
+      |> put_req_header("x-inertia-partial-data", "tasks")
+      |> inertia_request()
+      |> assign_prop(:tasks, [])
+      |> assign_prop(:count, inertia_live(inertia_always(0), on: "changed", channel: "user:1"))
+      |> render_inertia("Home")
+      |> json_response(200)
+
+    assert body["props"]["count"] == 0
+    assert %{"count" => %{"listeners" => [%{"events" => ["changed"]}]}} = body["liveProps"]
+  end
+
+  test "nested live listeners use the camelized prop path", %{conn: conn} do
+    import Inertia.Controller
+
+    body =
+      conn
+      |> inertia_request()
+      |> camelize_props()
+      |> assign_prop(:current_order, %{
+        line_items: inertia_live([], on: "changed", channel: "orders")
+      })
+      |> render_inertia("Home")
+      |> json_response(200)
+
+    assert body["props"]["currentOrder"]["lineItems"] == []
+    assert Map.keys(body["liveProps"]) == ["currentOrder.lineItems"]
+  end
+
+  test "a live deferred callback runs only when requested", %{conn: conn} do
+    import Inertia.Controller
+
+    tasks =
+      inertia_defer(fn ->
+        send(self(), :loaded_tasks)
+        ["Plan"]
+      end)
+      |> inertia_live(on: "changed", channel: "user:1")
+
+    body =
+      conn
+      |> inertia_request()
+      |> assign_prop(:tasks, tasks)
+      |> render_inertia("Home")
+      |> json_response(200)
+
+    assert Map.has_key?(body["liveProps"], "tasks")
+    refute_received :loaded_tasks
+    assert json_response(render_partial_prop(conn, tasks), 200)["props"]["tasks"] == ["Plan"]
+    assert_received :loaded_tasks
+    refute_received :loaded_tasks
+  end
+
   test "a once prop the client has keeps its listeners", %{conn: conn} do
     conn =
       conn
@@ -1731,7 +1789,10 @@ defmodule InertiaTest do
     assert Inertia.Testing.inertia_live_props(conn) == %{
              "tasks" => %{
                "listeners" => [
-                 %{"channel" => @user_channel, "events" => ["tasks_changed", "tags_changed"]},
+                 %{
+                   "channel" => @user_channel,
+                   "events" => ["assigned", "tasks_changed", "tags_changed"]
+                 },
                  %{
                    "channel" => %{"name" => "team:2", "type" => "public"},
                    "events" => ["tasks_changed", "tags_changed"]
@@ -1772,9 +1833,65 @@ defmodule InertiaTest do
       inertia_live(inertia_merge([1]), on: "changed", channel: "user:1")
     end
 
+    for prop <- [
+          inertia_merge([1]),
+          inertia_prepend([1], match_on: "id"),
+          inertia_deep_merge(%{})
+        ] do
+      assert_raise ArgumentError, ~r/merge/, fn ->
+        inertia_live(inertia_once(prop), on: "changed", channel: "user:1")
+      end
+    end
+
     assert_raise ArgumentError, ~r/scroll/, fn ->
       inertia_live(inertia_scroll(%{data: [], meta: %{}}), on: "changed", channel: "user:1")
     end
+  end
+
+  test "live callbacks cannot return merge or scroll props", %{conn: conn} do
+    import Inertia.Controller
+
+    for {fun, error} <- [
+          {fn -> inertia_merge([1]) end, ~r/merge/},
+          {inertia_defer(fn -> inertia_prepend([1]) end), ~r/merge/},
+          {fn -> inertia_scroll(%{data: [], meta: %{}}) end, ~r/scroll/}
+        ] do
+      prop = inertia_live(fun, on: "changed", channel: "user:1")
+      assert_raise ArgumentError, error, fn -> render_partial_prop(conn, prop) end
+    end
+  end
+
+  test "misplaced live wrappers explain how to declare listeners", %{conn: conn} do
+    import Inertia.Controller
+
+    live = inertia_live(1, on: "changed", channel: "user:1")
+
+    for prop <- [
+          inertia_always(live),
+          inertia_defer(fn -> live end),
+          inertia_optional(fn -> live end)
+        ] do
+      assert_raise ArgumentError, ~r/inertia_live\/2 last/, fn ->
+        render_partial_prop(conn, prop)
+      end
+    end
+  end
+
+  defp render_partial_prop(conn, prop) do
+    conn
+    |> put_req_header("x-inertia-partial-component", "Home")
+    |> put_req_header("x-inertia-partial-data", "tasks")
+    |> inertia_request()
+    |> Inertia.Controller.assign_prop(:tasks, prop)
+    |> Inertia.Controller.render_inertia("Home")
+  end
+
+  defp inertia_request(conn) do
+    conn
+    |> put_req_header("x-inertia", "true")
+    |> put_req_header("x-inertia-version", @current_version)
+    |> bypass_through(MyAppWeb.Router, [:browser])
+    |> get("/")
   end
 
   test "Inertia.Live reads the client's socket id", %{conn: conn} do

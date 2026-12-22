@@ -383,7 +383,7 @@ defmodule MyAppWeb.PageController do
   def live_props_declared_twice(conn, _params) do
     tasks =
       ["Plan"]
-      |> inertia_live(on: "tasks_changed", channel: "user:1")
+      |> inertia_live(on: ["assigned", "tasks_changed"], channel: "user:1")
       |> inertia_live(on: ["tasks_changed", "tags_changed"], channel: ["user:1", "team:2"])
 
     conn
