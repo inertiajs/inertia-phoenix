@@ -15,6 +15,7 @@ export default function Home({ name }) {
       <h1 style={{ color: "#149eca" }}>Hello from {name}! 👋</h1>
       <p>This page is a React component rendered through Inertia.js.</p>
       <Link href="/about" style={link}>Go to the About page →</Link>
+      <p><Link href="/live-props" style={link}>Try live props →</Link></p>
     </main>
   );
 }

@@ -11,6 +11,8 @@ defmodule ReactWeb.Endpoint do
     same_site: "Lax"
   ]
 
+  socket "/socket", ReactWeb.DemoSocket
+
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]

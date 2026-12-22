@@ -673,6 +673,8 @@ end
 
 ## Live props
 
+Try the [React example](examples/esbuild/react#live-props) to compare a partial reload with a value delivered in a Phoenix Channel event.
+
 Live props are reloaded when the server pushes an event on a [Phoenix Channel](https://hexdocs.pm/phoenix/channels.html), instead of on a timer. Mark a prop with `inertia_live/2`, naming the events (`:on`) and the channel topics (`:channel`) it listens to:
 
 ```elixir
