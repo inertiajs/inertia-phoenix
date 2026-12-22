@@ -21,7 +21,7 @@ defmodule Inertia.DevTools.Props do
     once_paths = page.once_props |> Map.values() |> Enum.map(& &1["prop"])
 
     paths =
-      (Map.keys(props) ++ Map.keys(render.prop_types) ++ once_paths)
+      (Map.keys(props) ++ Map.keys(render.prop_types) ++ once_paths ++ Map.keys(page.live_props))
       |> Enum.filter(&has_path?(props, &1))
       |> Enum.concat(page.rescued_props)
       |> Enum.uniq()
@@ -37,6 +37,7 @@ defmodule Inertia.DevTools.Props do
          |> put_if("deferGroup", deferred_request? && Map.get(deferred_groups, path))
          |> put_if("reset", path in render.reset)
          |> put_if("once", :once in tags or path in once_paths)
+         |> put_if("live", Map.has_key?(page.live_props, path))
          |> put_if("mergeDirection", merge_direction(path, tags, page))
          |> put_if("deepMerge", deep_merge?(path, page))
          |> put_if("rescued", path in page.rescued_props)

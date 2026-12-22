@@ -366,6 +366,26 @@ defmodule Inertia.DevToolsTest do
       refute Map.has_key?(entry["props"], "users.data")
     end
 
+    test "marks delivered live props without losing their wrapped types", %{conn: conn} do
+      entry = conn |> inertia_conn() |> get(~p"/live_props") |> fetch_entry()
+
+      assert %{"live" => true} = entry["props"]["tasks"]
+      assert %{"live" => true, "inertiaType" => "once", "once" => true} = entry["props"]["plans"]
+      refute Map.has_key?(entry["props"]["regular"], "live")
+      refute Map.has_key?(entry["props"], "stats")
+
+      entry =
+        conn
+        |> inertia_conn()
+        |> put_req_header("x-inertia-partial-component", "Home")
+        |> put_req_header("x-inertia-partial-data", "stats")
+        |> put_req_header("x-inertia-devtools-deferred", "1")
+        |> get(~p"/live_props")
+        |> fetch_entry()
+
+      assert %{"live" => true, "inertiaType" => "defer"} = entry["props"]["stats"]
+    end
+
     test "uses camelized prop paths", %{conn: conn} do
       entry = conn |> inertia_conn() |> get(~p"/camelized_props") |> fetch_entry()
 

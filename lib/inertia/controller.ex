@@ -73,6 +73,17 @@ defmodule Inertia.Controller do
     defstruct [:fun, :transform, :page_name, :meta, wrapper: "data", scroll_metadata: nil]
   end
 
+  defmodule Live do
+    @moduledoc false
+    @type listener :: %{String.t() => map() | [String.t()]}
+    @type t :: %__MODULE__{
+            value: any(),
+            listeners: [listener()],
+            throttle: non_neg_integer() | nil
+          }
+    defstruct [:value, :throttle, listeners: []]
+  end
+
   defmodule PropsMeta do
     @moduledoc false
     defstruct merge_props: [],
@@ -82,9 +93,10 @@ defmodule Inertia.Controller do
               deferred_props: %{},
               once_props: %{},
               scroll_props: %{},
+              live_props: %{},
               rescued_props: [],
               # The prop type tags seen at each path, reported by DevTools
-              prop_types: %{}
+              prop_types: nil
   end
 
   defmodule ResolveContext do
@@ -102,6 +114,7 @@ defmodule Inertia.Controller do
   @opaque defer() :: {:defer, {fun(), String.t()}} | {:defer, {fun(), String.t(), atom()}}
   @opaque once() :: Once.t()
   @opaque scroll() :: Scroll.t()
+  @opaque live() :: Live.t()
   @opaque shared() :: {:shared, any()}
   @opaque preserved_prop_key :: {:preserve, raw_prop_key()}
 
@@ -384,6 +397,127 @@ defmodule Inertia.Controller do
 
   defp parse_expiration(seconds) when is_integer(seconds) do
     DateTime.utc_now() |> DateTime.add(seconds, :second) |> DateTime.to_unix(:millisecond)
+  end
+
+  @doc """
+  Marks a prop as live: the client reloads it whenever one of the given events
+  is pushed on one of the given channels, instead of polling.
+
+  The page metadata lists each live prop's channels and events under
+  `liveProps`. The client subscribes to them through the transport passed to
+  `createInertiaApp`'s `live` option, and on an event reloads the props that
+  listen for it in one throttled partial reload. See the "Live props" section
+  of the README for a Phoenix Channels transport.
+
+  ## Options
+
+  - `:on` (required) - the event name, or a list of names, as pushed on the
+    channel (the `event` of `Phoenix.Channel.push/3` or
+    `Phoenix.Endpoint.broadcast/3`).
+  - `:channel` (required) - the channel topic, or a list of topics, to listen
+    on. Phoenix authorizes a topic in the channel's `join/3`, so every topic is
+    sent with the type `"public"`.
+  - `:throttle` - the least time, in milliseconds, between two reloads of this
+    prop. Defaults to the client's `throttle` option.
+
+  Calling `inertia_live/2` again on a live prop adds more listeners: each
+  call's events are heard only on that call's channels.
+
+  ## Examples
+
+      # Reloaded whenever the user's tasks change.
+      assign_prop(conn, :tasks, inertia_live(fn -> Tasks.list(user) end,
+        on: "tasks_changed",
+        channel: "user:\#{user.id}"
+      ))
+
+      # Live props combine with deferred, optional, always, and once props.
+      assign_prop(conn, :stats, inertia_live(inertia_defer(fn -> Stats.compute() end),
+        on: ["order_placed", "order_refunded"],
+        channel: "store:\#{store.id}",
+        throttle: 1_000
+      ))
+
+  Merge and scroll props cannot be live: a reload would append the whole
+  value to itself again. Wrap the other prop types, and pass the result to
+  `inertia_live/2` last.
+  """
+  @doc since: "3.4.0"
+  @spec inertia_live(value :: any(), opts :: keyword()) :: live()
+  def inertia_live(%Live{} = live, opts) do
+    events = live_names!(opts, :on)
+    channels = live_names!(opts, :channel)
+
+    listeners =
+      Enum.reduce(channels, live.listeners, fn channel, listeners ->
+        add_live_listener(listeners, channel, events)
+      end)
+
+    %{live | listeners: listeners, throttle: live_throttle!(opts) || live.throttle}
+  end
+
+  def inertia_live(value, opts), do: inertia_live(%Live{value: live_value!(value)}, opts)
+
+  # Check lazy values only when the resolver actually requests them.
+  defp live_value!(fun) when is_function(fun, 0), do: fn -> live_value!(fun.()) end
+  defp live_value!(%Once{} = once), do: %{once | fun: live_value!(once.fun)}
+  defp live_value!({:keep, value}), do: {:keep, live_value!(value)}
+  defp live_value!({:optional, fun}), do: {:optional, live_value!(fun)}
+  defp live_value!({:defer, {fun, group}}), do: {:defer, {live_value!(fun), group}}
+
+  defp live_value!({:defer, {fun, group, mode}}),
+    do: {:defer, {live_value!(fun), group, mode}}
+
+  defp live_value!({tag, _}) when tag in [:merge, :prepend, :deep_merge] do
+    raise ArgumentError, "live props cannot be merge props"
+  end
+
+  defp live_value!({tag, _, _}) when tag in [:merge, :prepend, :deep_merge] do
+    raise ArgumentError, "live props cannot be merge props"
+  end
+
+  defp live_value!(%Scroll{}), do: raise(ArgumentError, "live props cannot be scroll props")
+  defp live_value!(value), do: value
+
+  defp live_names!(opts, key) do
+    names = opts |> Keyword.get(key) |> List.wrap()
+
+    if names == [] or not Enum.all?(names, &(is_binary(&1) and &1 != "")) do
+      raise ArgumentError,
+            "inertia_live/2 needs the #{inspect(key)} option: a name, or a list of names"
+    end
+
+    names
+  end
+
+  defp live_throttle!(opts) do
+    case Keyword.get(opts, :throttle) do
+      nil ->
+        nil
+
+      ms when is_integer(ms) and ms >= 0 ->
+        ms
+
+      other ->
+        raise ArgumentError,
+              "the :throttle option takes milliseconds, a non-negative integer, got: #{inspect(other)}"
+    end
+  end
+
+  # One listener per channel, holding each of its events once, in the order
+  # they were declared.
+  defp add_live_listener(listeners, topic, events) do
+    channel = %{"name" => topic, "type" => "public"}
+
+    case Enum.find_index(listeners, &(&1["channel"] == channel)) do
+      nil ->
+        listeners ++ [%{"channel" => channel, "events" => Enum.uniq(events)}]
+
+      index ->
+        List.update_at(listeners, index, fn listener ->
+          %{listener | "events" => Enum.uniq(listener["events"] ++ events)}
+        end)
+    end
   end
 
   @doc """
@@ -775,7 +909,8 @@ defmodule Inertia.Controller do
       opts: opts
     }
 
-    {resolved_props, meta} = resolve_props(props, ctx, %PropsMeta{}, "", false)
+    meta = %PropsMeta{prop_types: if(conn.private[:inertia_devtools], do: %{})}
+    {resolved_props, meta} = resolve_props(props, ctx, meta, "", false)
 
     {flash, resolved_props} = resolve_flash(resolved_props, conn)
 
@@ -791,6 +926,7 @@ defmodule Inertia.Controller do
       deferred_props: meta.deferred_props,
       once_props: meta.once_props,
       scroll_props: meta.scroll_props,
+      live_props: meta.live_props,
       rescued_props: meta.rescued_props,
       shared_props: shared_prop_keys,
       is_partial: is_partial,
@@ -889,6 +1025,71 @@ defmodule Inertia.Controller do
   def inertia_response?(_), do: false
 
   @doc """
+  Returns the page component the response renders, or `nil` for a response not
+  rendered with Inertia.
+
+  ## Example
+
+      inertia_component(conn)
+      #=> "Users/Index"
+  """
+  @doc since: "3.2.0"
+  @spec inertia_component(Plug.Conn.t()) :: String.t() | nil
+  def inertia_component(%Plug.Conn{private: %{inertia_page: %{component: component}}}),
+    do: component
+
+  def inertia_component(_conn), do: nil
+
+  @doc """
+  Determines if the request is a partial reload, which asks for only some of a
+  page's props, such as a `router.reload({ only: [...] })` or the client
+  loading deferred props.
+
+  Most actions don't need to know: props built with a function are only
+  called when the response includes them. Check this when a prop's shape
+  depends on the request, such as one that is deferred on a full visit, or for
+  work that only belongs to a full visit.
+
+  Pass `component` to check that the reload is of that page. The response
+  only skips props when the reloaded component matches the one it renders.
+
+  ## Example
+
+      if inertia_partial_reload?(conn, "Users/Index") do
+        # ...
+      end
+  """
+  @doc since: "3.3.0"
+  @spec inertia_partial_reload?(Plug.Conn.t()) :: boolean()
+  def inertia_partial_reload?(%Plug.Conn{private: %{inertia_partial_component: _}}), do: true
+  def inertia_partial_reload?(_conn), do: false
+
+  @doc since: "3.3.0"
+  @spec inertia_partial_reload?(Plug.Conn.t(), String.t()) :: boolean()
+  def inertia_partial_reload?(
+        %Plug.Conn{private: %{inertia_partial_component: component}},
+        component
+      ),
+      do: true
+
+  def inertia_partial_reload?(_conn, _component), do: false
+
+  @doc """
+  Determines if the request is a prefetch, made by `router.prefetch` or a
+  `<Link prefetch>`, which the client caches for a later visit. Prefetch
+  requests carry a `Purpose: prefetch` header.
+
+  ## Example
+
+      if inertia_prefetch?(conn) do
+        # Warm a cache the visit will read from
+      end
+  """
+  @doc since: "3.3.0"
+  @spec inertia_prefetch?(Plug.Conn.t()) :: boolean()
+  def inertia_prefetch?(conn), do: Plug.Conn.get_req_header(conn, "purpose") == ["prefetch"]
+
+  @doc """
   Forces the Inertia.js client side to perform a redirect. This can be used as a
   plug or inline when building a response.
 
@@ -953,6 +1154,9 @@ defmodule Inertia.Controller do
     end)
   end
 
+  defp should_include_in_partial?(%Live{value: value}, path, parent_was_resolved, ctx),
+    do: should_include_in_partial?(value, path, parent_was_resolved, ctx)
+
   defp should_include_in_partial?(value, path, parent_was_resolved, ctx) do
     # Always-props bypass all filtering
     case value do
@@ -1005,6 +1209,9 @@ defmodule Inertia.Controller do
 
   # Collects once metadata for props that were filtered out by partial filtering,
   # from what can be read without resolving anything
+  defp collect_once_meta_if_skipped(%Live{value: value}, path, ctx, meta),
+    do: collect_once_meta_if_skipped(value, path, ctx, meta)
+
   defp collect_once_meta_if_skipped(%Once{} = once, path, _ctx, meta) do
     once_key = once.key || path
     %{meta | once_props: Map.put(meta.once_props, once_key, build_once_meta(once, path))}
@@ -1028,29 +1235,19 @@ defmodule Inertia.Controller do
   defp collect_once_meta_if_skipped(_, _, _, meta), do: meta
 
   defp resolve_prop(key, value, path, transformed_key, props_acc, meta, ctx, parent_was_resolved) do
+    # Report listeners even when a deferred, optional, or once prop is omitted.
+    {value, meta} = unwrap_live(value, path, ctx, meta, parent_was_resolved)
     meta = record_prop_type(meta, path, value)
 
-    # Step 1: Unwrap %Once{} structs
-    {value, meta, skip_once} = unwrap_once(value, path, ctx, meta)
-
-    if skip_once do
-      {props_acc, meta}
-    else
-      # Step 2: Unwrap %Scroll{} structs (eagerly evaluate)
-      {value, meta} = unwrap_scroll(value, path, transformed_key, ctx, meta)
-
-      # Step 3: Resolve functions
-      {value, was_resolved} = resolve_value(value)
-      meta = if was_resolved, do: record_prop_type(meta, path, value), else: meta
-
-      # Step 4: Two-level unwrapping — if a function returned a prop type, detect and process
-      {value, meta, was_resolved} =
-        unwrap_second_level(value, path, transformed_key, ctx, meta, was_resolved)
-
-      # Step 5: Collect metadata based on prop type tags
+    # A cached once prop can be declared directly or returned by a function.
+    with {:ok, value, meta} <- unwrap_once(value, path, ctx, meta),
+         {value, meta} = unwrap_scroll(value, path, transformed_key, ctx, meta),
+         {value, was_resolved} = resolve_value(value),
+         meta = if(was_resolved, do: record_prop_type(meta, path, value), else: meta),
+         {value, meta, was_resolved} <-
+           unwrap_second_level(value, path, transformed_key, ctx, meta, was_resolved) do
       {value, meta} = collect_metadata(value, path, ctx, meta)
 
-      # Step 6: Initial-response exclusion for optional props
       if ctx.is_partial or not optional?(value) do
         finalize_and_put(
           key,
@@ -1065,6 +1262,8 @@ defmodule Inertia.Controller do
       else
         {props_acc, meta}
       end
+    else
+      {:skip, meta} -> {props_acc, meta}
     end
   end
 
@@ -1153,6 +1352,8 @@ defmodule Inertia.Controller do
 
   # Records a prop's type tag for DevTools. Called with the prop as written and
   # again once it is resolved, which catches tags returned by functions.
+  defp record_prop_type(%{prop_types: nil} = meta, _path, _value), do: meta
+
   defp record_prop_type(meta, path, value) do
     case prop_type(value) do
       nil -> meta
@@ -1167,7 +1368,31 @@ defmodule Inertia.Controller do
   defp prop_type({tag, _, _}) when tag in [:merge, :prepend, :deep_merge], do: :merge
   defp prop_type(%Scroll{}), do: :scroll
   defp prop_type(%Once{}), do: :once
+  defp prop_type(%Live{value: value}), do: prop_type(value)
   defp prop_type(_), do: nil
+
+  defp unwrap_live(%Live{} = live, path, ctx, meta, parent_was_resolved) do
+    meta =
+      if live_meta_wanted?(live.value, path, ctx, parent_was_resolved) do
+        entry = %{"listeners" => live.listeners}
+        entry = if live.throttle, do: Map.put(entry, "throttle", live.throttle), else: entry
+        %{meta | live_props: Map.put(meta.live_props, path, entry)}
+      else
+        meta
+      end
+
+    {live.value, meta}
+  end
+
+  defp unwrap_live(value, _path, _ctx, meta, _parent_was_resolved), do: {value, meta}
+
+  # A partial reload reports the listeners of the props it was asked for, and
+  # of those resolved whatever it asks (always props, children of a resolved
+  # prop). The client keeps the rest from the responses that sent them.
+  defp live_meta_wanted?(value, path, ctx, parent_was_resolved) do
+    not ctx.is_partial or parent_was_resolved or match?({:keep, _}, value) or
+      ctx.only == [] or matches_only?(path, ctx.only)
+  end
 
   defp unwrap_once(%Once{} = once, path, ctx, meta) do
     once_key = once.key || path
@@ -1180,13 +1405,13 @@ defmodule Inertia.Controller do
         not (ctx.is_partial and matches_only?(path, ctx.only))
 
     if skip do
-      {nil, meta, true}
+      {:skip, meta}
     else
-      {once.fun, meta, false}
+      {:ok, once.fun, meta}
     end
   end
 
-  defp unwrap_once(value, _path, _ctx, meta), do: {value, meta, false}
+  defp unwrap_once(value, _path, _ctx, meta), do: {:ok, value, meta}
 
   defp build_once_meta(once, path) do
     %{"prop" => path, "expiresAt" => once.expires_at}
@@ -1343,6 +1568,13 @@ defmodule Inertia.Controller do
     {wrapped, meta, false}
   end
 
+  # A function that returns a live prop: report its listeners, then unwrap
+  # what it wraps.
+  defp unwrap_second_level(%Live{} = live, path, tk, ctx, meta, was_resolved) do
+    {value, meta} = unwrap_live(live, path, ctx, meta, false)
+    unwrap_second_level(value, path, tk, ctx, meta, was_resolved)
+  end
+
   defp unwrap_second_level({:optional, _} = value, _path, _tk, _ctx, meta, _was_resolved) do
     {value, meta, false}
   end
@@ -1393,11 +1625,7 @@ defmodule Inertia.Controller do
   end
 
   defp unwrap_second_level(%Once{} = once, path, _tk, ctx, meta, _was_resolved) do
-    {value, meta, skip} = unwrap_once(once, path, ctx, meta)
-
-    if skip do
-      {nil, meta, false}
-    else
+    with {:ok, value, meta} <- unwrap_once(once, path, ctx, meta) do
       {val, was_resolved} = resolve_value(value)
       # Check for further nested tags after once unwrap
       case val do
@@ -1539,6 +1767,10 @@ defmodule Inertia.Controller do
   defp unwrap_tags({:deep_merge, v, _}), do: v
   defp unwrap_tags({:shared, v}), do: v
   defp unwrap_tags(v), do: v
+
+  defp resolve_final_value(%Live{}, _opts) do
+    raise ArgumentError, "apply inertia_live/2 last, outside the other prop wrapper"
+  end
 
   defp resolve_final_value(value, opts) do
     cond do
@@ -1764,6 +1996,7 @@ defmodule Inertia.Controller do
     |> maybe_put_deferred_props(conn)
     |> maybe_put_once_props(conn)
     |> maybe_put_scroll_props(conn)
+    |> maybe_put_live_props(conn)
     |> maybe_put_rescued_props(conn)
     |> maybe_put_shared_props(conn)
     |> maybe_put_preserve_fragment(conn)
@@ -1886,6 +2119,16 @@ defmodule Inertia.Controller do
       assigns
     else
       Map.put(assigns, :scrollProps, scroll_props)
+    end
+  end
+
+  defp maybe_put_live_props(assigns, conn) do
+    live_props = conn.private.inertia_page.live_props
+
+    if Enum.empty?(live_props) do
+      assigns
+    else
+      Map.put(assigns, :liveProps, live_props)
     end
   end
 

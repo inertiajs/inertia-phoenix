@@ -20,6 +20,7 @@ defmodule ReactWeb.Router do
 
     get "/", PageController, :home
     get "/about", PageController, :about
+    get "/live-props", PageController, :live_props
   end
 
   # Other scopes may use custom stacks.

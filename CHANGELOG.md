@@ -6,6 +6,43 @@
 
 - Add support for [Inertia DevTools](https://inertiajs.com/docs/devtools). When enabled with `config :inertia, :devtools, enabled: true`, `Inertia.Plug` records each request for the DevTools browser extension: the request and response, the props with their types (deferred, merge, once, and so on) and whether they are shared, the matched route, and the locations of the render call, each prop, and the controller action for opening them in an editor. Entries are held in memory by `Inertia.DevTools` (added to your supervision tree) and served by the routes `Inertia.DevTools.Router.inertia_devtools/0` defines. Sensitive headers, params, and props are redacted, including the keys in Phoenix's `:filter_parameters`. Requires `@inertiajs/*` 3.6 or later on the client.
 
+## 3.4.0 - 2026-12-22
+
+### Added
+
+- Add `Inertia.Controller.inertia_live/2` to refresh props on Phoenix Channel events with Inertia 3.11 or later. Live props work with deferred, optional, always, and once props. See the README for a Phoenix Channels transport.
+- Add `Inertia.Live.broadcast_props/1` to send values instead of reloading props, and `to_others/2` and `socket_id/1` to skip the client that made the change.
+- Add `Inertia.Testing.inertia_live_props/1` to inspect the page's `liveProps` listeners.
+
+### Fixed
+
+- When a function returns a once prop the client already has, the server now omits the value instead of sending `null` and overwriting the cached value.
+
+## 3.3.1 - 2026-12-04
+
+### Fixed
+
+- Validation errors carried across a redirect are no longer wrapped in the error bag twice. When a form used an error bag (`X-Inertia-Error-Bag`), `assign_errors` stored the errors already wrapped in the bag, and the follow-up request, which sends the same header, wrapped them again, so the page received `errors.bag.bag.field` and the form showed no errors. Errors restored from the session are now used as-is.
+
+## 3.3.0 - 2026-11-18
+
+### Added
+
+- Add `Inertia.Controller.inertia_partial_reload?/1,2`, which tells an action whether the request is a partial reload, optionally of a given page component. Use it when a prop's shape depends on the request, such as a prop that is deferred on a full visit but resolved when a partial reload asks for it.
+- Add `Inertia.Controller.inertia_prefetch?/1`, which tells an action whether the request is a prefetch (`Purpose: prefetch`), such as to warm a cache the later visit reads from.
+
+## 3.2.0 - 2026-11-16
+
+### Added
+
+- Add `Inertia.Controller.inertia_component/1`, which returns the page component a response renders, or `nil` for a response not rendered with Inertia.
+
+## 3.1.1 - 2026-10-28
+
+### Fixed
+
+- Prefetch requests no longer turn a redirect to a URL with a `#fragment` into a `409` with `X-Inertia-Redirect`. The check read an `X-Inertia-Purpose` header that the client never sends; it now reads the `Purpose: prefetch` header the client sets on prefetch visits, matching the Laravel adapter. A prefetch now follows the redirect and caches the page it lands on.
+
 ## 3.1.0 - 2026-10-17
 
 ### Added

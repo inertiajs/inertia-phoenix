@@ -14,11 +14,28 @@ mix phx.server     # visit http://localhost:4000
 ```
 
 You should see a React page rendered through Inertia, with working client-side
-navigation between `/` and `/about`.
+navigation between `/`, `/about`, and `/live-props`.
 
 This example demonstrates both **client-side rendering** and **server-side
 rendering** (SSR) — see the [Server-side rendering](#server-side-rendering)
 section below.
+
+## Live props
+
+Choose **Try live props** on the home page. Open the demo in two visible windows
+and watch the Network panel as you increment each counter:
+
+- **Partial reload** broadcasts an empty event. Each client requests only the
+  `reloads` prop. Inertia batches rapid clicks and pauses reloads in hidden tabs.
+- **Broadcast value** sends the new `values` prop in the event with
+  `Inertia.Live.broadcast_props/1`. Neither window needs an HTTP request.
+
+The [controller](lib/react_web/controllers/page_controller.ex) declares the
+listeners. The [transport](assets/js/counters.js) shares one Phoenix channel
+between them and disconnects when you leave the demo. Both buttons send a
+message to the [channel](lib/react_web/channels/counter_channel.ex), so even
+the sender gets its updates through Inertia. The counters are public, shared
+by all visitors to one server, and reset on restart.
 
 ## React is the simple case
 

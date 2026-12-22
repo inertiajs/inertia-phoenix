@@ -23,6 +23,48 @@ defmodule InertiaTest do
     refute Inertia.Controller.inertia_response?(conn)
   end
 
+  test "reading the rendered component", %{conn: conn} do
+    conn = get(conn, "/")
+    assert Inertia.Controller.inertia_component(conn) == "Home"
+
+    conn = conn |> recycle() |> get("/non_inertia")
+    assert Inertia.Controller.inertia_component(conn) == nil
+  end
+
+  test "checking if a request is a partial reload", %{conn: conn} do
+    conn = get(conn, "/")
+    refute Inertia.Controller.inertia_partial_reload?(conn)
+    refute Inertia.Controller.inertia_partial_reload?(conn, "Home")
+
+    conn =
+      conn
+      |> recycle()
+      |> put_req_header("x-inertia", "true")
+      |> put_req_header("x-inertia-version", @current_version)
+      |> put_req_header("x-inertia-partial-component", "Home")
+      |> put_req_header("x-inertia-partial-data", "b")
+      |> get(~p"/always")
+
+    assert Inertia.Controller.inertia_partial_reload?(conn)
+    assert Inertia.Controller.inertia_partial_reload?(conn, "Home")
+    refute Inertia.Controller.inertia_partial_reload?(conn, "Users/Index")
+  end
+
+  test "checking if a request is a prefetch", %{conn: conn} do
+    conn = get(conn, "/")
+    refute Inertia.Controller.inertia_prefetch?(conn)
+
+    conn =
+      conn
+      |> recycle()
+      |> put_req_header("x-inertia", "true")
+      |> put_req_header("x-inertia-version", @current_version)
+      |> put_req_header("purpose", "prefetch")
+      |> get(~p"/")
+
+    assert Inertia.Controller.inertia_prefetch?(conn)
+  end
+
   test "renders JSON response with x-inertia header", %{conn: conn} do
     conn =
       conn
@@ -967,6 +1009,35 @@ defmodule InertiaTest do
            }
   end
 
+  test "does not wrap carried-over errors in the bag again", %{conn: conn} do
+    conn =
+      conn
+      |> put_req_header("x-inertia", "true")
+      |> put_req_header("x-inertia-error-bag", "groceries")
+      |> put_req_header("x-inertia-version", @current_version)
+      |> get(~p"/redirect_on_error")
+
+    assert redirected_to(conn) == ~p"/"
+
+    # The client resends the error bag header when following the redirect
+    conn =
+      conn
+      |> recycle()
+      |> put_req_header("x-inertia", "true")
+      |> put_req_header("x-inertia-error-bag", "groceries")
+      |> put_req_header("x-inertia-version", @current_version)
+      |> get(~p"/")
+
+    assert %{"props" => %{"errors" => errors}} = json_response(conn, 200)
+
+    assert errors == %{
+             "groceries" => %{
+               "settings.theme" => "can't be blank",
+               "name" => "can't be blank"
+             }
+           }
+  end
+
   test "carries errors over when full-page redirecting", %{conn: conn} do
     conn =
       conn
@@ -1573,7 +1644,296 @@ defmodule InertiaTest do
     assert get_resp_header(conn, "x-inertia-location") == ["/"]
   end
 
+  # Live Props Tests
+
+  @user_channel %{"name" => "user:1", "type" => "public"}
+
+  test "reports live props' listeners, including props not sent yet", %{conn: conn} do
+    conn = get(conn, ~p"/live_props")
+    page = extract_page_data_from_html(html_response(conn, 200))
+
+    assert page["props"]["tasks"] == ["Plan"]
+    assert page["props"]["counts"] == %{"open" => 1}
+    assert page["props"]["plans"] == ["basic"]
+    refute Map.has_key?(page["props"], "stats")
+    refute Map.has_key?(page["props"], "extra")
+    assert page["deferredProps"] == %{"default" => ["stats"]}
+
+    assert page["liveProps"] == %{
+             "tasks" => %{
+               "listeners" => [%{"channel" => @user_channel, "events" => ["tasks_changed"]}]
+             },
+             "counts" => %{
+               "listeners" => [
+                 %{
+                   "channel" => @user_channel,
+                   "events" => ["tasks_changed", "projects_changed"]
+                 }
+               ],
+               "throttle" => 500
+             },
+             "stats" => %{
+               "listeners" => [
+                 %{
+                   "channel" => %{"name" => "stats", "type" => "public"},
+                   "events" => ["stats_changed"]
+                 }
+               ]
+             },
+             "plans" => %{
+               "listeners" => [
+                 %{
+                   "channel" => %{"name" => "plans", "type" => "public"},
+                   "events" => ["plans_changed"]
+                 }
+               ]
+             },
+             "extra" => %{
+               "listeners" => [%{"channel" => @user_channel, "events" => ["extra_changed"]}]
+             }
+           }
+  end
+
+  test "a partial reload reports the listeners of the props it asked for", %{conn: conn} do
+    conn =
+      conn
+      |> put_req_header("x-inertia", "true")
+      |> put_req_header("x-inertia-version", @current_version)
+      |> put_req_header("x-inertia-partial-component", "Home")
+      |> put_req_header("x-inertia-partial-data", "stats,extra")
+      |> get(~p"/live_props")
+
+    body = json_response(conn, 200)
+
+    assert Map.delete(body["props"], "errors") == %{"stats" => %{"total" => 2}, "extra" => "more"}
+    assert Map.keys(body["liveProps"]) |> Enum.sort() == ["extra", "stats"]
+  end
+
+  test "an always-live prop survives an unrelated partial reload", %{conn: conn} do
+    import Inertia.Controller
+
+    body =
+      conn
+      |> put_req_header("x-inertia-partial-component", "Home")
+      |> put_req_header("x-inertia-partial-data", "tasks")
+      |> inertia_request()
+      |> assign_prop(:tasks, [])
+      |> assign_prop(:count, inertia_live(inertia_always(0), on: "changed", channel: "user:1"))
+      |> render_inertia("Home")
+      |> json_response(200)
+
+    assert body["props"]["count"] == 0
+    assert %{"count" => %{"listeners" => [%{"events" => ["changed"]}]}} = body["liveProps"]
+  end
+
+  test "nested live listeners use the camelized prop path", %{conn: conn} do
+    import Inertia.Controller
+
+    body =
+      conn
+      |> inertia_request()
+      |> camelize_props()
+      |> assign_prop(:current_order, %{
+        line_items: inertia_live([], on: "changed", channel: "orders")
+      })
+      |> render_inertia("Home")
+      |> json_response(200)
+
+    assert body["props"]["currentOrder"]["lineItems"] == []
+    assert Map.keys(body["liveProps"]) == ["currentOrder.lineItems"]
+  end
+
+  test "a live deferred callback runs only when requested", %{conn: conn} do
+    import Inertia.Controller
+
+    tasks =
+      inertia_defer(fn ->
+        send(self(), :loaded_tasks)
+        ["Plan"]
+      end)
+      |> inertia_live(on: "changed", channel: "user:1")
+
+    body =
+      conn
+      |> inertia_request()
+      |> assign_prop(:tasks, tasks)
+      |> render_inertia("Home")
+      |> json_response(200)
+
+    assert Map.has_key?(body["liveProps"], "tasks")
+    refute_received :loaded_tasks
+    assert json_response(render_partial_prop(conn, tasks), 200)["props"]["tasks"] == ["Plan"]
+    assert_received :loaded_tasks
+    refute_received :loaded_tasks
+  end
+
+  test "a once prop the client has keeps its listeners", %{conn: conn} do
+    conn =
+      conn
+      |> put_req_header("x-inertia", "true")
+      |> put_req_header("x-inertia-version", @current_version)
+      |> put_req_header("x-inertia-except-once-props", "plans")
+      |> get(~p"/live_props")
+
+    body = json_response(conn, 200)
+
+    refute Map.has_key?(body["props"], "plans")
+    assert Map.has_key?(body["liveProps"], "plans")
+  end
+
+  test "each declaration's events listen on its own channels", %{conn: conn} do
+    conn = get(conn, ~p"/live_props_declared_twice")
+
+    assert %{tasks: ["Plan"]} = Inertia.Testing.inertia_props(conn)
+
+    assert Inertia.Testing.inertia_live_props(conn) == %{
+             "tasks" => %{
+               "listeners" => [
+                 %{
+                   "channel" => @user_channel,
+                   "events" => ["assigned", "tasks_changed", "tags_changed"]
+                 },
+                 %{
+                   "channel" => %{"name" => "team:2", "type" => "public"},
+                   "events" => ["tasks_changed", "tags_changed"]
+                 }
+               ]
+             }
+           }
+  end
+
+  test "a function may return a live prop", %{conn: conn} do
+    conn = get(conn, ~p"/live_props_from_function")
+
+    assert %{tasks: ["Plan"]} = Inertia.Testing.inertia_props(conn)
+
+    assert %{"tasks" => %{"listeners" => [%{"events" => ["tasks_changed"]}]}} =
+             Inertia.Testing.inertia_live_props(conn)
+  end
+
+  test "a page without live props has no liveProps key", %{conn: conn} do
+    conn = get(conn, ~p"/once_props")
+    page = extract_page_data_from_html(html_response(conn, 200))
+
+    refute Map.has_key?(page, "liveProps")
+  end
+
+  test "inertia_live/2 refuses what cannot be live" do
+    import Inertia.Controller
+
+    assert_raise ArgumentError, ~r/:on/, fn -> inertia_live(1, channel: "user:1") end
+    assert_raise ArgumentError, ~r/:channel/, fn -> inertia_live(1, on: "changed") end
+    assert_raise ArgumentError, ~r/:on/, fn -> inertia_live(1, on: [], channel: "user:1") end
+
+    assert_raise ArgumentError, ~r/throttle/, fn ->
+      inertia_live(1, on: "changed", channel: "user:1", throttle: -1)
+    end
+
+    assert_raise ArgumentError, ~r/merge/, fn ->
+      inertia_live(inertia_merge([1]), on: "changed", channel: "user:1")
+    end
+
+    for prop <- [
+          inertia_merge([1]),
+          inertia_prepend([1], match_on: "id"),
+          inertia_deep_merge(%{})
+        ] do
+      assert_raise ArgumentError, ~r/merge/, fn ->
+        inertia_live(inertia_once(prop), on: "changed", channel: "user:1")
+      end
+    end
+
+    assert_raise ArgumentError, ~r/scroll/, fn ->
+      inertia_live(inertia_scroll(%{data: [], meta: %{}}), on: "changed", channel: "user:1")
+    end
+  end
+
+  test "live callbacks cannot return merge or scroll props", %{conn: conn} do
+    import Inertia.Controller
+
+    for {fun, error} <- [
+          {fn -> inertia_merge([1]) end, ~r/merge/},
+          {inertia_defer(fn -> inertia_prepend([1]) end), ~r/merge/},
+          {fn -> inertia_scroll(%{data: [], meta: %{}}) end, ~r/scroll/}
+        ] do
+      prop = inertia_live(fun, on: "changed", channel: "user:1")
+      assert_raise ArgumentError, error, fn -> render_partial_prop(conn, prop) end
+    end
+  end
+
+  test "misplaced live wrappers explain how to declare listeners", %{conn: conn} do
+    import Inertia.Controller
+
+    live = inertia_live(1, on: "changed", channel: "user:1")
+
+    for prop <- [
+          inertia_always(live),
+          inertia_defer(fn -> live end),
+          inertia_optional(fn -> live end)
+        ] do
+      assert_raise ArgumentError, ~r/inertia_live\/2 last/, fn ->
+        render_partial_prop(conn, prop)
+      end
+    end
+  end
+
+  defp render_partial_prop(conn, prop) do
+    conn
+    |> put_req_header("x-inertia-partial-component", "Home")
+    |> put_req_header("x-inertia-partial-data", "tasks")
+    |> inertia_request()
+    |> Inertia.Controller.assign_prop(:tasks, prop)
+    |> Inertia.Controller.render_inertia("Home")
+  end
+
+  defp inertia_request(conn) do
+    conn
+    |> put_req_header("x-inertia", "true")
+    |> put_req_header("x-inertia-version", @current_version)
+    |> bypass_through(MyAppWeb.Router, [:browser])
+    |> get("/")
+  end
+
+  test "Inertia.Live reads the client's socket id", %{conn: conn} do
+    assert Inertia.Live.socket_id(conn) == nil
+    assert conn |> put_req_header("x-socket-id", "abc") |> Inertia.Live.socket_id() == "abc"
+  end
+
+  test "Inertia.Live builds one envelope from props and the socket id" do
+    payload =
+      %{"id" => 1}
+      |> Map.merge(Inertia.Live.broadcast_props(%{status: "paid"}))
+      |> Inertia.Live.to_others("abc")
+
+    assert payload == %{
+             "id" => 1,
+             "__inertia" => %{"props" => %{status: "paid"}, "socketId" => "abc"}
+           }
+  end
+
   # Once Props Tests
+
+  test "functions returning cached once props omit the value but keep metadata", %{conn: conn} do
+    import Inertia.Controller
+
+    cached = fn -> inertia_once(fn -> flunk("cached prop was evaluated") end) end
+
+    body =
+      conn
+      |> put_req_header("x-inertia-except-once-props", "plans,tasks")
+      |> inertia_request()
+      |> assign_prop(:plans, cached)
+      |> assign_prop(:tasks, fn -> inertia_live(cached.(), on: "changed", channel: "user:1") end)
+      |> assign_prop(:empty, fn -> inertia_once(fn -> nil end) end)
+      |> render_inertia("Home")
+      |> json_response(200)
+
+    refute Map.has_key?(body["props"], "plans")
+    refute Map.has_key?(body["props"], "tasks")
+    assert %{"empty" => nil} = body["props"]
+    assert %{"plans" => %{"prop" => "plans"}, "tasks" => %{"prop" => "tasks"}} = body["onceProps"]
+    assert Map.has_key?(body["liveProps"], "tasks")
+  end
 
   test "includes once props on initial page load", %{conn: conn} do
     conn =
@@ -2618,11 +2978,12 @@ defmodule InertiaTest do
       conn
       |> put_req_header("x-inertia", "true")
       |> put_req_header("x-inertia-version", @current_version)
-      |> put_req_header("x-inertia-purpose", "prefetch")
+      |> put_req_header("purpose", "prefetch")
       |> get(~p"/redirect_with_fragment")
 
-    # Should be a normal 303 redirect (PUT/PATCH/DELETE) or 302 (GET)
     assert response(conn, 302)
+    assert get_resp_header(conn, "location") == ["/page#section"]
+    assert get_resp_header(conn, "x-inertia-redirect") == []
   end
 
   # Empty response handling tests

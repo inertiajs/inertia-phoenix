@@ -11,6 +11,7 @@ defmodule React.Application do
       ReactWeb.Telemetry,
       {DNSCluster, query: Application.get_env(:react, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: React.PubSub},
+      React.Counters,
       # Start the SSR Node.js pool. `path` is the directory holding the compiled
       # ssr.js bundle (built by the `ssr` esbuild profile into priv/).
       {Inertia.SSR, path: Path.join([Application.app_dir(:react), "priv"])},
